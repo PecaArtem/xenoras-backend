@@ -9,29 +9,42 @@ const PORT = process.env.PORT || 3000;
 app.use(cors());
 app.use(express.json());
 
-const bot = new Bot(process.env.BOT_TOKEN);
+const BOT_TOKEN = process.env.BOT_TOKEN;
 const ADMIN_CHAT_ID = process.env.ADMIN_CHAT_ID;
 
-// 1. Маршрут, куда сайт будет слать заявку
-app.post('/api/apply', async (req, res) => {
-  const { nick, discord, age, about } = req.body;
+if (!BOT_TOKEN || !ADMIN_CHAT_ID) {
+  console.error('Ошибка: проверь BOT_TOKEN и ADMIN_CHAT_ID в файле .env');
+  process.exit(1);
+}
 
-  if (!nick || !discord) {
-    return res.status(400).json({ ok: false, error: 'Укажи ник и Discord' });
+const bot = new Bot(BOT_TOKEN);
+
+// 1. Маршрут приёма анкеты на вступление
+app.post('/api/apply', async (req, res) => {
+  const { nickname, name, age, contact, source, about } = req.body;
+
+  if (!nickname || !name || !age || !contact || !source || !about) {
+    return res.status(400).json({
+      ok: false,
+      error: 'Заполните все обязательные поля анкеты',
+    });
   }
 
   const text = [
     '📩 <b>Новая заявка на Xenoras</b>',
     '',
-    `<b>Ник:</b> <code>${escapeHtml(nick)}</code>`,
-    `<b>Discord:</b> <code>${escapeHtml(discord)}</code>`,
-    `<b>Возраст:</b> ${escapeHtml(age || 'не указан')}`,
-    `<b>О себе:</b> ${escapeHtml(about || '—')}`,
+    `<b>Ник в игре:</b> <code>${escapeHtml(nickname)}</code>`,
+    `<b>Имя:</b> ${escapeHtml(name)}`,
+    `<b>Возраст:</b> ${escapeHtml(age)}`,
+    `<b>Контакт (DS/TG):</b> <code>${escapeHtml(contact)}</code>`,
+    `<b>Откуда узнал:</b> ${escapeHtml(source)}`,
+    `<b>О себе:</b> ${escapeHtml(about)}`,
   ].join('\n');
 
+  const safeNick = String(nickname).replace(/:/g, '_').slice(0, 48);
   const keyboard = new InlineKeyboard()
-    .text('✅ Принять', `approve:${nick}`)
-    .text('❌ Отклонить', `reject:${nick}`);
+    .text('✅ Принять', `approve:${safeNick}`)
+    .text('❌ Отклонить', `reject:${safeNick}`);
 
   try {
     await bot.api.sendMessage(ADMIN_CHAT_ID, text, {
@@ -39,13 +52,14 @@ app.post('/api/apply', async (req, res) => {
       reply_markup: keyboard,
     });
 
-    res.json({ ok: true, message: 'Заявка отправлена!' });
+    return res.json({ ok: true, message: 'Заявка отправлена!' });
   } catch (err) {
-    console.error('Ошибка отправки в Telegram:', err.message);
-    res.status(500).json({ ok: false, error: 'Не удалось отправить заявку' });
+    console.error('Ошибка отправки заявки в Telegram:', err.message);
+    return res.status(500).json({ ok: false, error: 'Не удалось отправить заявку' });
   }
 });
 
+// 2. Маршрут обращений (если понадобится отправить через API)
 app.post('/api/support', async (req, res) => {
   const { nick, topic, message } = req.body;
 
@@ -66,28 +80,41 @@ app.post('/api/support', async (req, res) => {
       parse_mode: 'HTML',
     });
 
-    res.json({ ok: true, message: 'Обращение отправлено!' });
+    return res.json({ ok: true, message: 'Обращение отправлено!' });
   } catch (err) {
-    console.error('Ошибка отправки в Telegram:', err.message);
-    res.status(500).json({ ok: false, error: 'Не удалось отправить обращение' });
+    console.error('Ошибка отправки обращения в Telegram:', err.message);
+    return res.status(500).json({ ok: false, error: 'Не удалось отправить обращение' });
   }
 });
 
-// 2. Обработка нажатий на кнопки в Telegram
+// Команда /start для проверки живого бота
+bot.command('start', async (ctx) => {
+  await ctx.reply(
+    'Бот заявок <b>Xenoras</b> активен. Новые анкеты с сайта приходят сюда с кнопками модерации.',
+    { parse_mode: 'HTML' }
+  );
+});
+
+// Обработка нажатий на кнопки модерации
 bot.on('callback_query:data', async (ctx) => {
   const [action, nick] = ctx.callbackQuery.data.split(':');
-  const originalText = ctx.callbackQuery.message.text;
+  const baseText = (ctx.callbackQuery.message?.text || '').replace(
+    /\n\n(🟢 Статус:.*|🔴 Статус:.*)$/s,
+    ''
+  );
 
   if (action === 'approve') {
-    // Позже сюда добавим RCON-команду: /whitelist add ${nick}
-    await ctx.editMessageText(`${originalText}\n\n🟢 Статус: ПРИНЯТ (${nick})`);
+    await ctx.editMessageText(`${baseText}\n\n🟢 Статус: ПРИНЯТ (${nick})`);
     await ctx.answerCallbackQuery({ text: `Игрок ${nick} одобрен!` });
-  }
-
-  if (action === 'reject') {
-    await ctx.editMessageText(`${originalText}\n\n🔴 Статус: ОТКЛОНЁН`);
+  } else if (action === 'reject') {
+    await ctx.editMessageText(`${baseText}\n\n🔴 Статус: ОТКЛОНЁН`);
     await ctx.answerCallbackQuery({ text: 'Заявка отклонена' });
   }
+});
+
+bot.catch((err) => {
+  const ctx = err.ctx;
+  console.error(`Ошибка бота при обработке обновления ${ctx?.update?.update_id ?? ''}:`, err.error);
 });
 
 function escapeHtml(str) {
@@ -97,8 +124,33 @@ function escapeHtml(str) {
     .replace(/>/g, '&gt;');
 }
 
-// Запускаем бота и сервер
-bot.start();
-app.listen(PORT, () => {
-  console.log(`Бэкенд Xenoras запущен: http://localhost:${PORT}`);
+// Красивый запуск HTTP-сервера и long polling бота
+async function startServices() {
+  await new Promise((resolve) => {
+    app.listen(PORT, '0.0.0.0', () => {
+      console.log(`[API] HTTP-сервер Xenoras запущен на порту ${PORT}`);
+      resolve();
+    });
+  });
+
+  await bot.start({
+    onStart: (botInfo) => {
+      console.log(`[BOT] Telegram-бот @${botInfo.username} успешно запущен`);
+    },
+  });
+}
+
+startServices().catch((err) => {
+  console.error('[FATAL] Ошибка запуска сервисов:', err);
+  process.exit(1);
+});
+
+process.on('SIGINT', () => {
+  bot.stop();
+  process.exit(0);
+});
+
+process.on('SIGTERM', () => {
+  bot.stop();
+  process.exit(0);
 });
